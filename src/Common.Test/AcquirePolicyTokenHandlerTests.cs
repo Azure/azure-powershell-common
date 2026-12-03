@@ -910,7 +910,7 @@ namespace Commands.Common.Tests
                 client.SendAsync(new HttpRequestMessage(HttpMethod.Delete,
                     $"{BaseUrl}/subscriptions/{TestSubId}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa1?api-version=2024-01-01")));
 
-            Assert.Contains("no token was returned", ex.Message);
+            Assert.Contains("The operation was disallowed by policy. See the policy response for more details. Response:", ex.Message);
             Assert.Contains("validator error", ex.Message);
             Assert.Equal(ErrorKind.ServiceError, ex.ErrorKind);
             Assert.False(originalRequestSent);

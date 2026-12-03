@@ -207,9 +207,9 @@ namespace Microsoft.WindowsAzure.Commands.Common
                             {
                                 EnqueueDebug(debugMessages, "Response OK but token missing.");
                                 throw new AzPSCloudException(
-                                    $"Policy token acquisition succeeded but no token was returned. Response: {responseContent}",
+                                    $"The operation was disallowed by policy. See the policy response for more details. Response: {responseContent}",
                                     ErrorKind.ServiceError,
-                                    desensitizedMessage: "Policy token acquisition succeeded but no token was returned.");
+                                    desensitizedMessage: "The operation was disallowed by policy. See the policy response for more details.");
                             }
                             return token;
                         }
