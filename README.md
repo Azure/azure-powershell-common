@@ -6,12 +6,6 @@ This repository contains common code used for Azure PowerShell cmdlets. This rep
 
 The primary repository for `Azure PowerShell` can be found [here](https://github.com/Azure/azure-powershell).
 
-## Change Safety token acquisition
-
-The shared `PolicyTokenAcquirer` uses API version `2026-07-01` for both SDK-based and AutoRest cmdlets. It derives the acquisition scope from the outgoing operation URI: resource-group operations use that resource group, and other subscription operations use that subscription. The original authority and operation payload are preserved; unsupported scopes fail explicitly rather than falling back to the current subscription.
-
-A nonempty policy response without a token is reported as `RequestDisallowedByPolicy`, including the policy response details, and the original write is not sent. HTTP/service failures and empty or malformed responses remain acquisition errors. Token acquisition remains limited to PUT, POST, DELETE, and PATCH; inherited policy-token headers are removed from other methods.
-
 ## Reporting Issues and Feedback
 
 ### Issues
