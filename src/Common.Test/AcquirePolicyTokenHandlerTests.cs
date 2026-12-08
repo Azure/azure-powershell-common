@@ -328,51 +328,82 @@ namespace Commands.Common.Tests
     }
 
     // =========================================================================
-    // 3. SUBSCRIPTION ID EXTRACTION TESTS
+    // 3. ACQUISITION SCOPE TESTS
     // =========================================================================
-    public class SubscriptionIdExtractionTests
+    public class PolicyTokenScopeTests
     {
-        private static readonly System.Text.RegularExpressions.Regex SubRegex =
-            new System.Text.RegularExpressions.Regex(@"/subscriptions/([0-9a-fA-F-]{36})",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        private const string SubscriptionId = "00000000-0000-0000-0000-000000000000";
+        private const string BaseUrl = "https://management.usgovcloudapi.net";
 
         [Theory]
-        [InlineData("https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg", "00000000-0000-0000-0000-000000000000")]
-        [InlineData("https://eastus2euap.management.azure.com/subscriptions/10b28d5e-a5a6-4274-afac-3a7ef12e3055/providers/Microsoft.Authorization/acquirePolicyToken", "10b28d5e-a5a6-4274-afac-3a7ef12e3055")]
-        [InlineData("https://management.azure.com/subscriptions/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/test", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")]
-        public void ExtractsSubscriptionId_FromValidUrls(string url, string expected)
+        [InlineData("/subscriptions/{0}/resourceGroups/rg/providers/Microsoft.Test/resources/test", "/subscriptions/{0}/resourceGroups/rg")]
+        [InlineData("/subscriptions/{0}/resourceGroups/rg", "/subscriptions/{0}/resourceGroups/rg")]
+        [InlineData("/subscriptions/{0}/resourceGroups/rg/", "/subscriptions/{0}/resourceGroups/rg")]
+        [InlineData("/SUBSCRIPTIONS/{0}/RESOURCEGROUPS/rg/providers/Microsoft.Test/resources/test", "/SUBSCRIPTIONS/{0}/RESOURCEGROUPS/rg")]
+        [InlineData("/subscriptions/{0}/resourceGroups/test%20rg/providers/Microsoft.Test/resources/test", "/subscriptions/{0}/resourceGroups/test%20rg")]
+        [InlineData("/subscriptions/{0}/providers/Microsoft.Test/resources/test", "/subscriptions/{0}")]
+        [InlineData("/subscriptions/{0}", "/subscriptions/{0}")]
+        [InlineData("/subscriptions/{0}/providers/Microsoft.Test/resources/resourceGroups/test", "/subscriptions/{0}")]
+        public async Task AcquisitionUsesOperationScope(string path, string expectedScope)
         {
-            var match = SubRegex.Match(new Uri(url).AbsolutePath);
-            Assert.True(match.Success);
-            Assert.Equal(expected, match.Groups[1].Value, StringComparer.OrdinalIgnoreCase);
+            Uri tokenUri = null;
+            JObject payload = null;
+            using (var tokenClient = new HttpClient(new MockTokenServerHandler(async (req, ct) =>
+            {
+                tokenUri = req.RequestUri;
+                payload = JObject.Parse(await req.Content.ReadAsStringAsync());
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"token\":\"policy-token\"}", Encoding.UTF8, "application/json")
+                };
+            })))
+            using (var request = new HttpRequestMessage(HttpMethod.Delete,
+                $"{BaseUrl}{string.Format(path, SubscriptionId)}?api-version=2024-01-01"))
+            {
+                await new PolicyTokenAcquirer().StampPolicyTokenAsync(request, true, null, null, tokenClient, CancellationToken.None);
+
+                Assert.Equal(
+                    $"{BaseUrl}{string.Format(expectedScope, SubscriptionId)}/providers/Microsoft.Authorization/acquirePolicyToken?api-version=2026-07-01",
+                    tokenUri.AbsoluteUri);
+                Assert.Equal(request.RequestUri.ToString(), payload["operation"]["uri"].ToString());
+                Assert.Equal("DELETE", payload["operation"]["httpMethod"].ToString());
+                Assert.Equal("policy-token", request.Headers.GetValues("x-ms-policy-external-evaluations").Single());
+            }
         }
 
         [Theory]
-        [InlineData("https://management.azure.com/tenants")]
-        [InlineData("https://management.azure.com/providers/Microsoft.Storage")]
-        [InlineData("https://management.azure.com/subscriptions/not-a-guid/test")]
-        public void ReturnsNull_WhenNoSubscriptionId(string url)
+        [InlineData("/tenants")]
+        [InlineData("/providers/Microsoft.Management/managementGroups/group")]
+        [InlineData("/subscriptions/not-a-guid/test")]
+        [InlineData("/subscriptions/{0}extra/test")]
+        [InlineData("/providers/Microsoft.Test/subscriptions/{0}/resources/test")]
+        public async Task UnsupportedScopeFailsBeforeAcquisition(string path)
         {
-            var match = SubRegex.Match(new Uri(url).AbsolutePath);
-            Assert.False(match.Success);
+            bool tokenCalled = false;
+            using (var tokenClient = new HttpClient(new MockTokenServerHandler((req, ct) =>
+            {
+                tokenCalled = true;
+                throw new InvalidOperationException("Unsupported scopes must not acquire a token.");
+            })))
+            using (var request = new HttpRequestMessage(HttpMethod.Delete,
+                $"{BaseUrl}{string.Format(path, SubscriptionId)}"))
+            {
+                var ex = await Assert.ThrowsAsync<AzPSInvalidOperationException>(() =>
+                    new PolicyTokenAcquirer().StampPolicyTokenAsync(request, true, null, null, tokenClient, CancellationToken.None));
+
+                Assert.Contains("Unable to determine policy token acquisition scope", ex.Message);
+                Assert.Equal(ErrorKind.UserError, ex.ErrorKind);
+                Assert.False(tokenCalled);
+                Assert.False(request.Headers.Contains("x-ms-policy-external-evaluations"));
+            }
         }
     }
 
     // =========================================================================
-    // 4. API VERSION AND CONSTANTS TESTS
+    // 4. CONSTANTS TESTS
     // =========================================================================
     public class PolicyTokenConstantsTests
     {
-        [Fact]
-        public void TokenApiVersion_Matches_2025_03_01()
-        {
-            // Must match Azure CLI and the design spec
-            string subscriptionId = "00000000-0000-0000-0000-000000000000";
-            var path = $"/subscriptions/{subscriptionId}/providers/Microsoft.Authorization/acquirePolicyToken?api-version=2025-03-01";
-            Assert.Contains("api-version=2025-03-01", path);
-            Assert.Contains("Microsoft.Authorization/acquirePolicyToken", path);
-        }
-
         [Theory]
         [InlineData("PUT", true)]
         [InlineData("POST", true)]
@@ -900,9 +931,9 @@ namespace Commands.Common.Tests
             // Verify the token request
             Assert.NotNull(capturedTokenRequest);
             Assert.Equal(HttpMethod.Post, capturedTokenRequest.Method);
-            Assert.Contains("acquirePolicyToken", capturedTokenRequest.RequestUri.ToString());
-            Assert.Contains(TestSubId, capturedTokenRequest.RequestUri.ToString());
-            Assert.Contains("api-version=2025-03-01", capturedTokenRequest.RequestUri.ToString());
+            Assert.Equal(
+                $"{BaseUrl}/subscriptions/{TestSubId}/resourceGroups/rg/providers/Microsoft.Authorization/acquirePolicyToken?api-version=2026-07-01",
+                capturedTokenRequest.RequestUri.AbsoluteUri);
 
             // Verify payload
             var body = capturedTokenBody;
@@ -1000,27 +1031,33 @@ namespace Commands.Common.Tests
 
         // ----- Token API returns 200 but no token field -----
 
-        [Fact]
-        public async Task E2E_TokenApiReturns200ButNoToken_ThrowsWithResponse()
+        [Theory]
+        [InlineData("{\"result\":\"Failed\",\"message\":\"validator error\"}")]
+        [InlineData("{\"result\":\"Failed\",\"message\":\"validator error\",\"token\":null}")]
+        [InlineData("{\"result\":\"Failed\",\"message\":\"validator error\",\"token\":\"\"}")]
+        public async Task E2E_TokenApiReturns200ButNoToken_ThrowsWithResponse(string responseBody)
         {
             var handler = new MockTokenServerHandler((req, ct) =>
             {
-                var body = JsonConvert.SerializeObject(new { result = "Failed", message = "validator error" });
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                    Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
                 });
             });
             var tokenClient = new HttpClient(handler);
-            var (pipelineHandler, client) = CreateTestPipeline(tokenClient);
+            bool writeSent = false;
+            var (pipelineHandler, client) = CreateTestPipeline(tokenClient, req => writeSent = true);
 
             var ex = await Assert.ThrowsAsync<AzPSCloudException>(() =>
                 client.SendAsync(new HttpRequestMessage(HttpMethod.Delete,
                     $"{BaseUrl}/subscriptions/{TestSubId}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa1?api-version=2024-01-01")));
 
-            Assert.Contains("no token was returned", ex.Message);
-            Assert.Contains("validator error", ex.Message);
+            Assert.Equal(
+                $"(RequestDisallowedByPolicy) The operation was disallowed by policy. See the policy response for more details. Response: {responseBody}",
+                ex.Message);
+            Assert.Equal("The operation was disallowed by policy.", ex.DesensitizedErrorMessage);
             Assert.Equal(ErrorKind.ServiceError, ex.ErrorKind);
+            Assert.False(writeSent);
         }
 
         // ----- GET request is NOT intercepted even with flag -----

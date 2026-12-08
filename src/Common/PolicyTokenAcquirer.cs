@@ -37,11 +37,13 @@ namespace Microsoft.WindowsAzure.Commands.Common
     /// </summary>
     public class PolicyTokenAcquirer
     {
-        private const string TokenApiVersion = "2025-03-01";
+        private const string TokenApiVersion = "2026-07-01";
         private const string PolicyTokenHeaderName = "x-ms-policy-external-evaluations";
         private const string LogPrefix = "[PolicyTokenAcquirer]";
 
-        private static readonly Regex SubscriptionIdRegex = new Regex(@"/subscriptions/([0-9a-fA-F-]{36})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex AcquisitionScopeRegex = new Regex(
+            @"^(/subscriptions/[0-9a-fA-F-]{36}(?:/resourceGroups/[^/]+)?)(?:/|$)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly HttpClient SharedTokenHttpClient = new HttpClient();
 
@@ -137,18 +139,18 @@ namespace Microsoft.WindowsAzure.Commands.Common
             HttpClient tokenHttpClient,
             CancellationToken cancellationToken)
         {
-            var subscriptionId = ExtractSubscriptionId(originalRequest.RequestUri);
-            if (string.IsNullOrEmpty(subscriptionId))
+            var scope = ExtractAcquisitionScope(originalRequest.RequestUri);
+            if (string.IsNullOrEmpty(scope))
             {
-                EnqueueDebug(debugMessages, $"Failed: subscription id not found in URI {originalRequest.RequestUri}.");
+                EnqueueDebug(debugMessages, $"Failed: acquisition scope not found in URI {originalRequest.RequestUri}.");
                 throw new AzPSInvalidOperationException(
-                    $"Unable to determine subscription ID for policy token acquisition from URI: {originalRequest.RequestUri}",
+                    $"Unable to determine policy token acquisition scope from URI: {originalRequest.RequestUri}",
                     ErrorKind.UserError,
-                    desensitizedMessage: "Unable to determine subscription ID for policy token acquisition.");
+                    desensitizedMessage: "Unable to determine policy token acquisition scope.");
             }
 
             var authority = originalRequest.RequestUri.GetLeftPart(UriPartial.Authority);
-            var relativePath = $"/subscriptions/{subscriptionId}/providers/Microsoft.Authorization/acquirePolicyToken?api-version={TokenApiVersion}";
+            var relativePath = $"{scope}/providers/Microsoft.Authorization/acquirePolicyToken?api-version={TokenApiVersion}";
             var tokenUri = new Uri(authority + relativePath);
 
             object contentObj = null;
@@ -217,11 +219,11 @@ namespace Microsoft.WindowsAzure.Commands.Common
                             var token = obj?["token"]?.ToString();
                             if (string.IsNullOrEmpty(token))
                             {
-                                EnqueueDebug(debugMessages, "Response OK but token missing.");
+                                EnqueueDebug(debugMessages, "Policy response did not return a token; operation disallowed.");
                                 throw new AzPSCloudException(
-                                    $"Policy token acquisition succeeded but no token was returned. Response: {responseContent}",
+                                    $"(RequestDisallowedByPolicy) The operation was disallowed by policy. See the policy response for more details. Response: {responseContent}",
                                     ErrorKind.ServiceError,
-                                    desensitizedMessage: "Policy token acquisition succeeded but no token was returned.");
+                                    desensitizedMessage: "The operation was disallowed by policy.");
                             }
                             return token;
                         }
@@ -250,10 +252,10 @@ namespace Microsoft.WindowsAzure.Commands.Common
             }
         }
 
-        private static string ExtractSubscriptionId(Uri uri)
+        private static string ExtractAcquisitionScope(Uri uri)
         {
             if (uri == null) return null;
-            var match = SubscriptionIdRegex.Match(uri.AbsolutePath);
+            var match = AcquisitionScopeRegex.Match(uri.AbsolutePath);
             if (match.Success && match.Groups.Count > 1)
             {
                 return match.Groups[1].Value;
