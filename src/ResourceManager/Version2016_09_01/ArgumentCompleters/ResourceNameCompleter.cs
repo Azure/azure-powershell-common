@@ -32,7 +32,7 @@ namespace Microsoft.Azure.Commands.ResourceManager.Common.ArgumentCompleters
 
 
     /// <summary>
-    /// This attribute will allow the user to autocomplete the -Location parameter of a cmdlet with valid locations (as determined by the list of ResourceTypes given)
+    /// Completes resource names for the specified resource type. The inserted completion is a PowerShell string literal.
     /// </summary>
     public class ResourceNameCompleterAttribute : ArgumentCompleterAttribute
     {
@@ -77,7 +77,7 @@ namespace Microsoft.Azure.Commands.ResourceManager.Common.ArgumentCompleters
         }
 
         /// <summary>
-        /// Create ScriptBlock that registers the correct location for tab completetion of the -Location parameter
+        /// Creates the script block for resource name tab completion.
         /// </summary>
         /// <param name="resourceType"></param>
         /// <param name="parentResourceNames"></param>
@@ -92,7 +92,15 @@ namespace Microsoft.Azure.Commands.ResourceManager.Common.ArgumentCompleters
             }
             script += String.Format("$resourceType = \"{0}\"\n", resourceType) +
                 "$resources = [Microsoft.Azure.Commands.ResourceManager.Common.ArgumentCompleters.ResourceNameCompleterAttribute]::FindResources($resourceType, $parentResources)\n" +
-                "$resources | Where-Object { $_ -Like \"$wordToComplete*\" } | Sort-Object | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }";
+                "$prefix = [string]$wordToComplete\n" +
+                "# PowerShell passes a quoted prefix with the inner text already decoded.\n" +
+                "if ($prefix.Length -ge 2 -and ($prefix[0] -eq \"'\" -or $prefix[0] -eq '\"') -and $prefix[0] -eq $prefix[$prefix.Length - 1]) {\n" +
+                "    $prefix = [System.Management.Automation.WildcardPattern]::Escape($prefix.Substring(1, $prefix.Length - 2))\n" +
+                "}\n" +
+                "$resources | Where-Object { $_ -Like \"$prefix*\" } | Sort-Object | ForEach-Object {\n" +
+                "    $completionText = \"'\" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + \"'\"\n" +
+                "    [System.Management.Automation.CompletionResult]::new($completionText, $_, 'ParameterValue', $_)\n" +
+                "}";
             ScriptBlock scriptBlock = ScriptBlock.Create(script);
             return scriptBlock;
         }
